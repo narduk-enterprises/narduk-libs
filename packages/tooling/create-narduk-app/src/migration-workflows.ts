@@ -42,24 +42,30 @@ export const LINUX_DEPLOY_RUNNER_LABELS = [
   'proxmox-deploy',
 ] as const
 
-/** Explicit opt-in only: the default jobs have no approved R2 artifact route. */
-function recoveryStoreOptIn(sha: string): string {
-  return `# OPTIONAL replacement for the default GitHub recovery-upload step.
-# Keep the default unless this SAME trusted job already materializes its approved
-# CI_ARTIFACTS_R2_ACCOUNT_ID, CI_ARTIFACTS_R2_ACCESS_KEY_ID and
-# CI_ARTIFACTS_R2_SECRET_ACCESS_KEY environment. Node inherits that job environment.
-# This snippet adds no secret reference, credential reader, grant or permission.
-# Do not copy a broader key or add a new secret binding to activate it.
-# Replace only the recovery-upload step; retain all gates, migration commands,
-# serialization and normal success requirements before promotion/live proof.
-steps:
-  - name: Preserve D1 recovery evidence, including on failure
-    if: always() && steps.migrate_d1.outcome != 'skipped'
-    env:
-      VERIFIED_SHA: ${sha}
-      D1_RECOVERY_REQUIRED: \${{ steps.migrate_d1.outputs.recovery_required || 'false' }}
-    working-directory: apps/web
-    run: pnpm exec narduk-app db preserve-recovery --checkout ../..
+/**
+ * The D1 recovery evidence step: the archive goes to the estate's private R2 CI
+ * artifact store (bucket narduk-ci-artifacts) through narduk-app, never GitHub
+ * artifact storage, whose org quota ran out on 2026-09-26 and again 2026-11-29
+ * (Narduk, 2026-11-29: the org's CI_ARTIFACTS_R2_* secrets are approved for the
+ * promote and preview-migration jobs). Report-only: the migration step stays
+ * fatal and decides the result (workflows#223).
+ */
+function recoveryStep(sha: string, indent: string): string {
+  const i = indent
+  return `${i}# Report-only. The migration step above stays fatal and decides the result
+${i}# (workflows#223). The archive goes to the private R2 CI artifact store, not
+${i}# GitHub artifact storage (Narduk, 2026-11-29).
+${i}- name: Preserve D1 recovery evidence, including on failure
+${i}  if: always() && steps.migrate_d1.outcome != 'skipped'
+${i}  continue-on-error: true
+${i}  env:
+${i}    VERIFIED_SHA: ${sha}
+${i}    D1_RECOVERY_REQUIRED: \${{ steps.migrate_d1.outputs.recovery_required || 'false' }}
+${i}    CI_ARTIFACTS_R2_ACCOUNT_ID: \${{ secrets.CI_ARTIFACTS_R2_ACCOUNT_ID }}
+${i}    CI_ARTIFACTS_R2_ACCESS_KEY_ID: \${{ secrets.CI_ARTIFACTS_R2_ACCESS_KEY_ID }}
+${i}    CI_ARTIFACTS_R2_SECRET_ACCESS_KEY: \${{ secrets.CI_ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+${i}  working-directory: apps/web
+${i}  run: pnpm exec narduk-app db preserve-recovery --checkout ../..
 `
 }
 
@@ -133,20 +139,7 @@ steps:
       pnpm exec narduk-app db migrate-deployment --target production --sha "$VERIFIED_SHA"
       pnpm exec narduk-app db migrate-deployment --target production --check
     working-directory: apps/web
-  # Report-only. A refused artifact upload must not fail the job after the
-  # migration step has already decided the result (workflows#223). Retention
-  # stays inside the 1-3 day budget. The migration step stays fatal.
-  - name: Preserve D1 recovery evidence, including on failure
-    if: always()
-    continue-on-error: true
-    uses: ${upload}
-    with:
-      name: d1-production-recovery-\${{ github.run_id }}-\${{ github.run_attempt }}
-      path: .narduk/recovery/d1
-      include-hidden-files: true
-      retention-days: 3
-      if-no-files-found: ignore
-# Keep the app's existing versions-promote and live proof steps next. All
+${recoveryStep('\${{ needs.gate.outputs.sha }}', '  ')}# Keep the app's existing versions-promote and live proof steps next. All
 # require preceding success, and each of them also carries
 # if: steps.eligible.outputs.superseded != 'true' (the live proof asserts that
 # production serves VERIFIED_SHA, which a skip leaves false). deployment.rollback.mode is manual: nothing rolls
@@ -239,30 +232,9 @@ ${setup()}      - name: Download SQL from this exact successful CI run and attem
           set -euo pipefail
           pnpm exec narduk-app db migrate-deployment --target preview --sha "$VERIFIED_SHA" --bundle "$SQL_BUNDLE"
           pnpm exec narduk-app db migrate-deployment --target preview --sha "$VERIFIED_SHA" --bundle "$SQL_BUNDLE" --check
-      # Report-only. A refused artifact upload must not fail the job after the
-      # migration step has already decided the result (workflows#223). Retention
-      # stays inside the 1-3 day budget. The migration step stays fatal.
-      - name: Preserve D1 recovery evidence, including on failure
-        if: always()
-        continue-on-error: true
-        uses: ${upload}
-        with:
-          name: d1-preview-recovery-\${{ github.run_id }}-\${{ github.run_attempt }}
-          path: .narduk/recovery/d1
-          include-hidden-files: true
-          retention-days: 3
-          if-no-files-found: ignore
-# Run the app's preview health/smoke checks only AFTER this job succeeds.
+${recoveryStep('\${{ github.event.workflow_run.head_sha }}', '      ')}# Run the app's preview health/smoke checks only AFTER this job succeeds.
 # An uploaded preview URL alone is not evidence that its schema is ready.
 `,
-    },
-    {
-      path: 'docs/deployment/promote-d1-r2.steps.yml',
-      contents: recoveryStoreOptIn('\${{ needs.gate.outputs.sha }}'),
-    },
-    {
-      path: 'docs/deployment/preview-d1-r2.steps.yml',
-      contents: recoveryStoreOptIn('\${{ github.event.workflow_run.head_sha }}'),
     },
   ]
 }
