@@ -23,6 +23,8 @@ jobs:
       pull-requests: read
     outputs:
       changed: ${{ steps.patch.outputs.changed }}
+      bundle: ${{ steps.handoff.outputs.bundle }}
+      bundle-sha256: ${{ steps.handoff.outputs.sha256 }}
     steps:
       - name: Check for an outstanding refresh PR
         id: outstanding
@@ -91,17 +93,22 @@ jobs:
           git diff --cached --binary > .lane-evidence/generator-pins.patch
           echo 'changed=true' >> "$GITHUB_OUTPUT"
 
-      - name: Upload only the validated pin diff
+      # The validated diff reaches open-pr as a job output, not a GitHub artifact: the org's
+      # artifact storage quota refused every upload (2026-11-29), and a few kilobytes need no
+      # store or credential. open-pr reads it through one environment variable, which Linux caps at
+      # 128 KiB, so the guard below fails loudly well before that.
+      - name: Hand only the validated pin diff to open-pr
         if: steps.patch.outputs.changed == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: generator-pin-refresh
-          path: |
-            .lane-evidence/generator-pins.patch
-            .lane-evidence/refresh-summary.txt
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 7
+        id: handoff
+        run: |
+          set -euo pipefail
+          bundle="$(tar -C .lane-evidence -czf - generator-pins.patch refresh-summary.txt | base64 -w0)"
+          if [ "${#bundle}" -gt 120000 ]; then
+            echo "::error::The pin diff bundle is ${#bundle} bytes encoded, over the 120000-byte handoff budget."
+            exit 1
+          fi
+          printf 'bundle=%s\n' "$bundle" >> "$GITHUB_OUTPUT"
+          printf 'sha256=%s\n' "$(printf '%s' "$bundle" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
   open-pr:
     needs: refresh
@@ -117,10 +124,19 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: generator-pin-refresh
-          path: ${{ runner.temp }}/generator-pin-refresh
+      - name: Unpack the validated pin diff
+        env:
+          BUNDLE: ${{ needs.refresh.outputs.bundle }}
+          BUNDLE_SHA256: ${{ needs.refresh.outputs.bundle-sha256 }}
+        run: |
+          set -euo pipefail
+          # GitHub drops a job output it thinks holds a secret; an empty or altered
+          # bundle fails here, never as a partial patch.
+          test -n "$BUNDLE"
+          echo "$BUNDLE_SHA256  -" > "$RUNNER_TEMP/bundle.sha256"
+          printf '%s' "$BUNDLE" | sha256sum -c "$RUNNER_TEMP/bundle.sha256"
+          mkdir -p "$RUNNER_TEMP/generator-pin-refresh"
+          printf '%s' "$BUNDLE" | base64 -d | tar -C "$RUNNER_TEMP/generator-pin-refresh" -xzf - generator-pins.patch refresh-summary.txt
       - name: Open a reviewable PR without modifying an existing branch
         env:
           GH_TOKEN: ${{ github.token }}
