@@ -199,15 +199,11 @@ The app's promote workflow must follow these steps in one serialized job:
    production left and the `narduk-app deploy rollback` command; the workflow
    does not run it. A migration failure blocks the promotion and triggers
    nothing else.
-6. Keep the default always-run GitHub recovery-artifact upload, with hidden
-   files included and restricted artifact access, unless the same trusted job
-   already has an approved materialized CI artifact-store route. Generic
-   generated jobs have no such route. The generator preserves these working
-   defaults and emits separate, explicitly opt-in `promote-d1-r2.steps.yml` and
-   `preview-d1-r2.steps.yml` replacements under `docs/deployment/`.
-
-   Where that existing route is proven, replace only the recovery-upload step
-   with the matching optional snippet. It runs:
+6. Preserve the D1 recovery evidence in the private R2 CI artifact store, never
+   GitHub artifact storage: the org's GitHub storage quota ran out (2026-11-29),
+   and the org's `CI_ARTIFACTS_R2_*` secrets are approved for the promote and
+   preview-migration jobs (Narduk, 2026-11-29). The generated
+   `promote-d1.steps.yml` and `preview-d1.yml` carry this step. It runs:
 
    ```sh
    narduk-app db preserve-recovery --checkout ../..
@@ -217,25 +213,22 @@ The app's promote workflow must follow these steps in one serialized job:
    `D1_RECOVERY_REQUIRED` set from the migrate step's `recovery_required`
    output. `db migrate-deployment` writes that output before any pending
    apply/adoption can touch D1. Preserve even after a migration failure;
-   successful preservation cannot turn that migration failure green. Do not use
-   `continue-on-error`.
+   successful preservation cannot turn that migration failure green. The step is
+   report-only (`continue-on-error: true`, workflows#223): the migration step
+   stays fatal and decides the result, and a refused archive shows as a failed
+   step in a green run, to be read, not a stopped promotion.
 
-   The opt-in avoids GitHub recovery-artifact quota failures after a migration
-   succeeds. The command archives every JSON file in both
-   `apps/web/.narduk/recovery/d1` and `.narduk/recovery/d1`, preserving paths
-   and bytes with a SHA-256 manifest. These contain schema/ledger metadata and a
-   Time Travel bookmark, not application records or credentials. A pending apply
-   with missing evidence is refused; a no-op with no files needs no credential.
+   The command archives every JSON file in both `apps/web/.narduk/recovery/d1`
+   and `.narduk/recovery/d1`, preserving paths and bytes with a SHA-256
+   manifest. These contain schema/ledger metadata and a Time Travel bookmark,
+   not application records or credentials. A pending apply with missing evidence
+   is refused; a no-op with no files needs no credential.
 
-   Activate the optional replacement only where the trusted job already has an
-   approved, materialized `CI_ARTIFACTS_R2_ACCOUNT_ID`,
-   `CI_ARTIFACTS_R2_ACCESS_KEY_ID` and `CI_ARTIFACTS_R2_SECRET_ACCESS_KEY`
-   route. The generator adds no secret references, repository grants, credential
-   consumers or permissions. These variables reach the command by inheritance
-   from the job's existing environment; the snippet does not inject them.
-   Missing delivery is a readiness blocker: retain the default upload, and do
-   not copy a broader key or grant a new job access to activate the optional
-   replacement.
+   The step reads `CI_ARTIFACTS_R2_ACCOUNT_ID`, `CI_ARTIFACTS_R2_ACCESS_KEY_ID`
+   and `CI_ARTIFACTS_R2_SECRET_ACCESS_KEY` from the org secrets into that step's
+   env only. A repo outside narduk-enterprises has no such secrets: keep
+   `actions/upload-artifact` there with `continue-on-error: true`, and never
+   copy a broader key to stand in for them.
 
    The existing private `narduk-ci-artifacts` bucket stores the archive under
    `proof/<owner>/<repo>/d1-recovery-<sha>-<run>-<attempt>.tar.gz`, with its
